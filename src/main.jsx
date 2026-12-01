@@ -81,6 +81,7 @@ import {
 } from "lucide-react";
 import { topics, theoryQuestions, sources } from "./data/questions";
 import { codingQuestions } from "./data/coding";
+import { choiceQuestions } from "./data/choices";
 import {
   useStore,
   patch,
@@ -99,6 +100,7 @@ import {
   gradePatch,
   questionStatus,
   makeReviewExport,
+  choiceSubmission,
   validateFeedback,
 } from "./core";
 import "./styles.css";
@@ -175,7 +177,11 @@ const Icons = {
   Workflow,
   X,
 };
-export const questions = [...theoryQuestions, ...codingQuestions];
+export const questions = [
+  ...theoryQuestions,
+  ...codingQuestions,
+  ...choiceQuestions,
+];
 const topicMap = Object.fromEntries(topics.map((t) => [t.id, t]));
 const grades = { again: "Повторить", partial: "Почти понял", know: "Знаю" };
 const nav = [
@@ -257,6 +263,23 @@ function App() {
     start(
       topics.map((t) => theoryQuestions.find((q) => q.topic === t.id).id),
       "diagnostic",
+    );
+  }
+  function commute() {
+    const pending = choiceQuestions.filter(
+      (q) =>
+        !getRecord(state, q.id).submittedAt ||
+        dueForReview(getRecord(state, q.id)),
+    );
+    // Interleave topics rather than asking all four questions from one topic.
+    const ordered = [...pending].sort(
+      (a, b) => Number(a.id.slice(-2)) - Number(b.id.slice(-2)),
+    );
+    start(
+      (ordered.length ? ordered : choiceQuestions)
+        .slice(0, goal)
+        .map((q) => q.id),
+      "commute",
     );
   }
   function openQuestion(id, ids) {
@@ -427,6 +450,20 @@ function App() {
                   }).format(new Date())}
                 </div>
               </div>
+              <button className="commute-banner" onClick={commute}>
+                <span className="path-icon blue">
+                  <Icon name="Smartphone" size={23} />
+                </span>
+                <span>
+                  <strong>В дороге</strong>
+                  <small>
+                    {choiceQuestions.length} вопросов с вариантами · без печати
+                    · с объяснением
+                  </small>
+                </span>
+                <span className="commute-action">Начать · {goal} вопросов</span>
+                <Icon name="Play" size={19} />
+              </button>
               <div className="home-top-grid">
                 <section className="hero-card">
                   <div className="hero-copy">
@@ -963,7 +1000,8 @@ function Catalog({ state, filters, setFilters, review, onOpen, onStart }) {
             value={filters.type}
             onChange={(v) => update("type", v)}
             options={[
-              ["all", "Теория и код"],
+              ["all", "Все форматы"],
+              ["choice", "С вариантами"],
               ["theory", "Только теория"],
               ["code", "Написать код"],
             ]}
@@ -1029,6 +1067,9 @@ function Catalog({ state, filters, setFilters, review, onOpen, onStart }) {
                   <span style={{ color: topic.color }}>{topic.name}</span>
                   <span>{q.level}</span>
                   {q.type === "code" && <span className="code-tag">Код</span>}
+                  {q.type === "choice" && (
+                    <span className="code-tag">Варианты</span>
+                  )}
                 </div>
                 <h3>{q.title}</h3>
                 <small>
@@ -1036,9 +1077,9 @@ function Catalog({ state, filters, setFilters, review, onOpen, onStart }) {
                     ? grades[a.grade] || "Ответ сохранён"
                     : a.skipped
                       ? "Пропущен"
-                      : a.text || a.code
+                      : a.text || a.code || a.selectedOption
                         ? "Есть черновик"
-                        : `${q.minutes} мин · ${q.type === "code" ? "Практическая задача" : "Ответ своими словами"}`}
+                        : `${q.minutes} мин · ${q.type === "code" ? "Практическая задача" : q.type === "choice" ? "Выбери вариант" : "Ответ своими словами"}`}
                   {a.referenceViewed ? " · Эталон просмотрен" : ""}
                 </small>
               </div>
@@ -1186,9 +1227,10 @@ function Progress({ state, activity, onTopic }) {
           </div>
         </section>
         <section className="panel">
-          <h2>Честная самооценка</h2>
+          <h2>Результаты и самооценка</h2>
           <p className="muted">
-            Это твоя оценка, а не автоматическая проверка.
+            Варианты проверяются автоматически. Текст и код оцениваешь ты или ИИ
+            при импорте проверки.
           </p>
           {Object.entries(grades).map(([id, label]) => (
             <div className="grade-bar" key={id}>
@@ -1605,7 +1647,78 @@ function Settings({ state, config, status, announce, goal }) {
     </>
   );
 }
+function ChoiceAnswer({ question, answer, onSelect }) {
+  const checked = Boolean(
+    answer.submittedAt && answer.submittedOption === answer.selectedOption,
+  );
+  const correct = answer.submittedOption === question.correctOption;
+  return (
+    <div className="choice-answer">
+      <fieldset className="choice-options">
+        <legend className="sr-only">Варианты ответа</legend>
+        {question.options.map((option, index) => {
+          const isCorrect = checked && option.id === question.correctOption;
+          const isWrong =
+            checked && option.id === answer.submittedOption && !correct;
+          return (
+            <label
+              key={option.id}
+              className={`choice-option ${answer.selectedOption === option.id ? "selected" : ""} ${isCorrect ? "correct" : ""} ${isWrong ? "incorrect" : ""}`}
+            >
+              <input
+                type="radio"
+                name={question.id}
+                value={option.id}
+                checked={answer.selectedOption === option.id}
+                onChange={() => onSelect(option.id)}
+              />
+              <span className="choice-letter" aria-hidden="true">
+                {String.fromCharCode(65 + index)}
+              </span>
+              <span>{option.text}</span>
+              {isCorrect && <Icon name="Check" size={19} />}
+              {isWrong && <Icon name="X" size={19} />}
+            </label>
+          );
+        })}
+      </fieldset>
+      {checked && (
+        <div
+          className={`choice-result ${correct ? "correct" : "incorrect"}`}
+          role="status"
+        >
+          <h3>
+            <Icon name={correct ? "CheckCheck" : "Lightbulb"} size={20} />
+            {correct ? "Верно!" : "Пока неверно — разберёмся"}
+          </h3>
+          {!correct && (
+            <p>
+              <strong>Правильный ответ: </strong>
+              {
+                question.options.find((o) => o.id === question.correctOption)
+                  .text
+              }
+            </p>
+          )}
+          <p>{question.answer}</p>
+          <small>
+            {correct
+              ? "Правильный выбор — хороший шаг. Попробуй мысленно объяснить причину."
+              : "Этот вопрос попадёт в повторение. Можно выбрать другой вариант и проверить снова."}
+          </small>
+        </div>
+      )}
+    </div>
+  );
+}
 function Session({ session, setSession, state, announce, onClose }) {
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, []);
   const q = questions.find((q) => q.id === session.ids[session.index]);
   const a = q ? getRecord(state, q.id) : {};
   const [reference, setReference] = useState(false);
@@ -1648,6 +1761,22 @@ function Session({ session, setSession, state, announce, onClose }) {
     }
   }
   function submit() {
+    if (q.type === "choice") {
+      try {
+        const submission = choiceSubmission(q, a.selectedOption);
+        patch(q.id, submission);
+        patch(`activity:${dateKey()}:${q.id}`, { completed: true });
+        setReference(true);
+        announce(
+          submission.choiceCorrect
+            ? "Верно! Объяснение — под вариантами."
+            : "Пока неверно. Разберись в объяснении и попробуй снова.",
+        );
+      } catch (error) {
+        announce(error.message);
+      }
+      return;
+    }
     if (
       !(a.text || "").trim() &&
       !(a.code && a.code.trim() !== q.starter?.trim())
@@ -1751,7 +1880,9 @@ function Session({ session, setSession, state, announce, onClose }) {
               ? "Диагностика"
               : session.mode === "review"
                 ? "Повторение"
-                : "Практика"}
+                : session.mode === "commute"
+                  ? "В дороге"
+                  : "Практика"}
           </strong>
           <span>
             Вопрос {session.index + 1} из {session.ids.length}
@@ -1778,7 +1909,11 @@ function Session({ session, setSession, state, announce, onClose }) {
             <span style={{ color: topic.color }}>{topic.name}</span>
             <span>{q.level}</span>
             <span>
-              {q.type === "code" ? "Практика · код" : "Объясни своими словами"}
+              {q.type === "code"
+                ? "Практика · код"
+                : q.type === "choice"
+                  ? "Один правильный вариант"
+                  : "Объясни своими словами"}
             </span>
             <span>~{q.minutes} мин</span>
           </div>
@@ -1815,7 +1950,13 @@ function Session({ session, setSession, state, announce, onClose }) {
                 {hasChanges ? " · есть правки после ответа" : ""}
               </span>
             </div>
-            {q.type === "code" ? (
+            {q.type === "choice" ? (
+              <ChoiceAnswer
+                question={q}
+                answer={a}
+                onSelect={(selectedOption) => patch(q.id, { selectedOption })}
+              />
+            ) : q.type === "code" ? (
               <>
                 <div className="editor-topbar">
                   <span>
@@ -1878,14 +2019,22 @@ function Session({ session, setSession, state, announce, onClose }) {
             <div className="answer-bottom">
               <span>
                 <Icon name="LockKeyhole" size={13} />
-                Только для тебя · без автоматической оценки
+                {q.type === "choice"
+                  ? "Проверка вариантов автоматическая"
+                  : "Только для тебя · без автоматической оценки"}
               </span>
               <button className="button lime" onClick={submit}>
                 <Icon name="Check" size={17} />
-                {a.submittedAt ? "Обновить ответ" : "Сохранить ответ"}
+                {q.type === "choice"
+                  ? a.submittedAt
+                    ? "Проверить ещё раз"
+                    : "Проверить ответ"
+                  : a.submittedAt
+                    ? "Обновить ответ"
+                    : "Сохранить ответ"}
               </button>
             </div>
-            {a.submittedAt && (
+            {a.submittedAt && q.type !== "choice" && (
               <div className="self-grade">
                 <h3>Насколько уверенно ответил?</h3>
                 <p>Самооценка настраивает повторения. Её можно изменить.</p>
@@ -2007,6 +2156,7 @@ function Session({ session, setSession, state, announce, onClose }) {
       <footer className="session-footer">
         <button
           className="button secondary"
+          aria-label="Предыдущий"
           disabled={session.index === 0}
           onClick={() => move(session.index - 1)}
         >

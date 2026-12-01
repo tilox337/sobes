@@ -101,6 +101,26 @@ export function gradePatch(grade, now = Date.now()) {
     nextReview: now + intervals[grade] * 86400000,
   };
 }
+export function choiceSubmission(question, optionId, now = Date.now()) {
+  if (question.type !== "choice")
+    throw new Error("Вопрос не содержит вариантов");
+  const option = question.options.find((o) => o.id === optionId);
+  if (!option) throw new Error("Сначала выбери вариант ответа");
+  const correct = optionId === question.correctOption;
+  return {
+    submittedAt: now,
+    submittedOption: optionId,
+    submittedText: option.text,
+    submittedCode: "",
+    choiceCorrect: correct,
+    assessment: "automatic-choice",
+    referenceViewedAfterSubmission: true,
+    ...gradePatch(correct ? "know" : "again", now),
+    referenceViewed: true,
+    skipped: false,
+    feedback: null,
+  };
+}
 export function makeReviewExport(state, questions) {
   const answers = questions
     .filter((q) => getRecord(state, q.id).submittedAt)
@@ -117,10 +137,19 @@ export function makeReviewExport(state, questions) {
         response: a.submittedText ?? a.text ?? "",
         code: a.submittedCode ?? a.code ?? "",
         referenceViewed: Boolean(a.referenceViewed),
-        selfGrade: a.grade ?? null,
+        selfGrade: q.type === "choice" ? null : (a.grade ?? null),
         revision: a.submittedAt,
         reference: q.answer,
         solution: q.solution,
+        ...(q.type === "choice"
+          ? {
+              options: q.options,
+              selectedOption: a.submittedOption ?? null,
+              correctOption: q.correctOption,
+              automaticallyCorrect: a.submittedOption === q.correctOption,
+              assessment: "automatic-choice",
+            }
+          : {}),
       };
     });
   return {
